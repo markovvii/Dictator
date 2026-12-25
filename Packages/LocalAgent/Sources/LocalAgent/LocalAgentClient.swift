@@ -187,8 +187,7 @@ public struct LocalAgentClient {
     }
 
     static func isSocket(_ path: String) -> Bool {
-        var info = stat()
-        return stat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFSOCK
+        LocalAgentTelegramBotSource.identity(of: path) != nil
     }
 
     public init(socketPath: String = LocalAgentClient.defaultSocketPath, requirement: String? = LocalAgentClient.serverRequirement) {
@@ -1170,6 +1169,9 @@ public struct LocalAgentClient {
         guard allowed() else {
             return .failure(.agent(LocalAgentActionError.accessEnded().text))
         }
+        #if os(Windows)
+        return .failure(.unavailable)
+        #else
         #if canImport(Glibc)
         let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
         #else
@@ -1307,6 +1309,7 @@ public struct LocalAgentClient {
             LocalAgentFileTransfer.note(peer: peer, features: object["features"])
         }
         return parsed
+        #endif
     }
 
     static func parse(_ response: Data) -> Result<(Int, [String: Any]), LocalAgentError> {
@@ -1324,6 +1327,7 @@ public struct LocalAgentClient {
     }
 }
 
+#if !os(Windows)
 private func writeToSocket(_ fd: Int32, _ bytes: UnsafeRawPointer, _ count: Int) -> Int {
     #if canImport(Darwin)
     return write(fd, bytes, count)
@@ -1331,6 +1335,7 @@ private func writeToSocket(_ fd: Int32, _ bytes: UnsafeRawPointer, _ count: Int)
     return send(fd, bytes, count, Int32(MSG_NOSIGNAL))
     #endif
 }
+#endif
 
 final class LocalAgentLineReader {
     private var pending = Data()

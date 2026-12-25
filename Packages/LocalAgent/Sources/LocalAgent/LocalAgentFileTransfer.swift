@@ -218,6 +218,16 @@ public struct LocalAgentTransferFolder: Equatable {
         self.url = url
     }
 
+    #if os(Windows)
+    public func write(_ payload: LocalAgentPayload) -> LocalAgentTransferRef? { nil }
+
+    public func read(_ ref: LocalAgentTransferRef, limit: Int, consume: Bool = true, into sink: (UnsafeRawBufferPointer) -> Bool) -> LocalAgentTransferError? { .unavailable }
+
+    public func remove(_ name: String) {}
+
+    @discardableResult
+    public func sweep(olderThan age: TimeInterval = LocalAgentFileTransfer.maxAge, now: Date = Date()) -> Int { 0 }
+    #else
     func openDirectory(create: Bool) -> Int32? {
         let path = url.path
         #if !canImport(Darwin)
@@ -378,6 +388,8 @@ public struct LocalAgentTransferFolder: Equatable {
         return nil
     }
 
+    #endif
+
     public func data(_ ref: LocalAgentTransferRef, limit: Int) -> Result<Data, LocalAgentTransferError> {
         var result = Data(capacity: min(ref.bytes, limit, LocalAgentTransferRef.maximumBytes))
         if let problem = read(ref, limit: limit, into: { result.append($0.bindMemory(to: UInt8.self)); return true }) {
@@ -386,6 +398,7 @@ public struct LocalAgentTransferFolder: Equatable {
         return .success(result)
     }
 
+    #if !os(Windows)
     public func remove(_ name: String) {
         guard LocalAgentTransferRef.isValidName(name), let directory = openDirectory(create: false) else {
             return
@@ -423,6 +436,7 @@ public struct LocalAgentTransferFolder: Equatable {
         }
         return removed
     }
+    #endif
 }
 
 public struct LocalAgentPeerIdentity: Hashable {
@@ -765,6 +779,7 @@ public enum LocalAgentFileTransfer {
     }
 }
 
+#if !os(Windows)
 private func readBytes(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int {
     return read(fd, buffer, count)
 }
@@ -772,3 +787,4 @@ private func readBytes(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: 
 private func writeBytes(_ fd: Int32, _ bytes: UnsafeRawBufferPointer) -> Int {
     return write(fd, bytes.baseAddress, bytes.count)
 }
+#endif

@@ -15,7 +15,7 @@ final class LocalAgentSocketWatcher {
     private let queue: DispatchQueue
     private let changed: () -> Void
     private var source: PlatformObservation?
-    private var watched: (path: String, device: dev_t, inode: ino_t)?
+    private var watched: (path: String, device: UInt64, inode: UInt64)?
     private var cancelled = false
 
     init(path: String, queue: DispatchQueue = DispatchQueue(label: "LocalAgentSocketWatcher", qos: .utility), changed: @escaping () -> Void) {
@@ -29,9 +29,11 @@ final class LocalAgentSocketWatcher {
     }
 
     func start() {
+        #if !os(Windows)
         queue.async { [weak self] in
             self?.update()
         }
+        #endif
     }
 
     func cancel() {
@@ -51,16 +53,16 @@ final class LocalAgentSocketWatcher {
     }
 
     static func isSocket(_ path: String) -> Bool {
-        var info = stat()
-        return stat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFSOCK
+        LocalAgentClient.isSocket(path)
     }
 
-    static func nearestDirectory(of path: String) -> (path: String, device: dev_t, inode: ino_t)? {
+    static func nearestDirectory(of path: String) -> (path: String, device: UInt64, inode: UInt64)? {
+        #if !os(Windows)
         var directory = (path as NSString).deletingLastPathComponent
         while !directory.isEmpty {
             var info = stat()
             if stat(directory, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR {
-                return (directory, info.st_dev, info.st_ino)
+                return (directory, UInt64(truncatingIfNeeded: info.st_dev), UInt64(info.st_ino))
             }
             let parent = (directory as NSString).deletingLastPathComponent
             if parent == directory {
@@ -68,6 +70,7 @@ final class LocalAgentSocketWatcher {
             }
             directory = parent
         }
+        #endif
         return nil
     }
 

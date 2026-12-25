@@ -113,8 +113,8 @@ public final class LocalAgentTelegramBotSource {
     public static let settleDelay: TimeInterval = 0.5
 
     struct SocketIdentity: Equatable {
-        let device: dev_t
-        let inode: ino_t
+        let device: UInt64
+        let inode: UInt64
     }
 
     private let lock = NSLock()
@@ -227,11 +227,15 @@ public final class LocalAgentTelegramBotSource {
     }
 
     static func identity(of path: String) -> SocketIdentity? {
+        #if os(Windows)
+        return nil
+        #else
         var info = stat()
         guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK else {
             return nil
         }
-        return SocketIdentity(device: info.st_dev, inode: info.st_ino)
+        return SocketIdentity(device: UInt64(truncatingIfNeeded: info.st_dev), inode: UInt64(info.st_ino))
+        #endif
     }
 
     private func performFetch() {

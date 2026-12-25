@@ -43,6 +43,18 @@ public enum AIAssistantEncryptedStorage {
     private typealias Context = (key: Data, previous: Data?, binding: Data, root: String, path: String)
 
     private struct FileStamp: Equatable {
+        #if os(Windows)
+        let version: String
+        let size: Int64
+        let modificationDate: Date
+
+        init?(path: String) {
+            guard let current = Platform.current.regularFiles.version(ofFile: path), let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date else { return nil }
+            version = current.stamp
+            size = current.size
+            modificationDate = modified
+        }
+        #else
         let device: Int64
         let inode: UInt64
         let size: Int64
@@ -69,12 +81,36 @@ public enum AIAssistantEncryptedStorage {
         var modificationDate: Date {
             return Date(timeIntervalSince1970: TimeInterval(modified) + TimeInterval(modifiedNanoseconds) / 1_000_000_000)
         }
+        #endif
+    }
+
+    private enum Entry {
+        case missing, unreadable, directory, other
+        case file(FileStamp)
+    }
+
+    private static func entry(_ path: String) -> Entry {
+        #if os(Windows)
+        switch PlatformFiles.kind(URL(fileURLWithPath: path)) {
+        case .missing: return .missing
+        case .directory: return .directory
+        case .file: return FileStamp(path: path).map(Entry.file) ?? .unreadable
+        case .other: return Platform.current.regularFiles.isLink(path) ? .other : .unreadable
+        }
+        #else
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return errno == ENOENT ? .missing : .unreadable }
+        switch info.st_mode & S_IFMT {
+        case S_IFREG: return .file(FileStamp(info))
+        case S_IFDIR: return .directory
+        default: return .other
+        }
+        #endif
     }
 
     private static func stamp(_ path: String) -> FileStamp? {
-        var info = stat()
-        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        return FileStamp(info)
+        guard case let .file(stamp) = entry(path) else { return nil }
+        return stamp
     }
 
     private static func isEncryptedFile(_ file: URL) -> Bool {
@@ -106,8 +142,8 @@ public enum AIAssistantEncryptedStorage {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("assistant-decrypted")
             if let entries = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
                 for entry in entries {
-                    guard let prefix = entry.lastPathComponent.split(separator: "-").first, let pid = Int32(prefix), pid > 0, pid != getpid() else { continue }
-                    if kill(pid, 0) != 0, errno == ESRCH { try? FileManager.default.removeItem(at: entry) }
+                    guard let prefix = entry.lastPathComponent.split(separator: "-").first, let pid = Int32(prefix), pid > 0, pid != ProcessInfo.processInfo.processIdentifier else { continue }
+                    if !Platform.current.regularFiles.isProcessRunning(pid) { try? FileManager.default.removeItem(at: entry) }
                 }
             }
             terminationObserver = NotificationCenter.default.addObserver(forName: Platform.current.application.notification(.willTerminate), object: nil, queue: nil) { _ in
@@ -214,15 +250,7 @@ public enum AIAssistantEncryptedStorage {
         let flush = unflushedRoots.contains(root)
         lock.unlock()
         if flush {
-            let directory = openForReading(root)
-            guard directory >= 0 else { return false }
-            #if canImport(Darwin)
-            let flushed = fcntl(directory, F_FULLFSYNC) != -1 || fsync(directory) == 0
-            #else
-            let flushed = fsync(directory) == 0
-            #endif
-            close(directory)
-            guard flushed else { return false }
+            guard PlatformFiles.synchronize(rootURL) else { return false }
         }
         lock.lock()
         defer { lock.unlock() }
@@ -275,7 +303,7 @@ public enum AIAssistantEncryptedStorage {
         defer { lock.unlock() }
         if keepingOriginal {
             try FileManager.default.copyItem(at: file, to: target)
-            #if !canImport(Darwin)
+            #if canImport(Glibc)
             var info = stat()
             if lstat(file.path, &info) == 0 {
                 utimensat(AT_FDCWD, target.path, [info.st_atim, info.st_mtim], AT_SYMLINK_NOFOLLOW)
@@ -313,14 +341,14 @@ public enum AIAssistantEncryptedStorage {
         var files: [String: FileStamp] = [:]
         var pending: [String] = []
         func visit(_ path: String, file: Bool) -> Bool {
-            var info = stat()
-            guard lstat(path, &info) == 0 else { return errno == ENOENT }
-            switch info.st_mode & S_IFMT {
-            case S_IFREG:
-                if file { files[path] = FileStamp(info) }
-            case S_IFDIR:
+            switch entry(path) {
+            case let .file(stamp):
+                if file { files[path] = stamp }
+            case .directory:
                 if !file { pending.append(path) }
-            default:
+            case .unreadable:
+                return false
+            case .missing, .other:
                 break
             }
             return true
@@ -331,15 +359,12 @@ public enum AIAssistantEncryptedStorage {
         lock.unlock()
         var gone: [String] = []
         for path in reads {
-            var info = stat()
-            guard lstat(path, &info) == 0 else {
-                if errno == ENOENT {
-                    gone.append(path)
-                    continue
-                }
-                return nil
+            switch entry(path) {
+            case let .file(stamp): files[path] = stamp
+            case .missing: gone.append(path)
+            case .unreadable: return nil
+            case .directory, .other: break
             }
-            if info.st_mode & S_IFMT == S_IFREG { files[path] = FileStamp(info) }
         }
         if !gone.isEmpty {
             lock.lock()
@@ -347,30 +372,23 @@ public enum AIAssistantEncryptedStorage {
             lock.unlock()
         }
         for account in names where account.hasPrefix("account-") {
-            var info = stat()
-            guard lstat(root + "/" + account, &info) == 0 else {
-                if errno == ENOENT { continue }
-                return nil
+            switch entry(root + "/" + account) {
+            case .directory: break
+            case .unreadable: return nil
+            case .missing, .file, .other: continue
             }
-            guard info.st_mode & S_IFMT == S_IFDIR else { continue }
             guard visit(root + "/" + account + "/agent-hook-events.json", file: true), visit(root + "/" + account + "/ai-assistant", file: false) else { return nil }
         }
         while let directory = pending.popLast() {
             guard let children = listDirectory(directory) else { return nil }
             for name in children {
                 let path = directory + "/" + name
-                var info = stat()
-                guard lstat(path, &info) == 0 else {
-                    if errno == ENOENT { continue }
-                    return nil
-                }
-                switch info.st_mode & S_IFMT {
-                case S_IFDIR:
-                    pending.append(path)
-                case S_IFREG where !name.hasPrefix("."):
-                    files[path] = FileStamp(info)
-                default:
-                    break
+                switch entry(path) {
+                case .directory: pending.append(path)
+                case let .file(stamp):
+                    if !name.hasPrefix(".") { files[path] = stamp }
+                case .unreadable: return nil
+                case .missing, .other: break
                 }
             }
         }
@@ -417,13 +435,14 @@ public enum AIAssistantEncryptedStorage {
             remember(path, before, root: root, token: token)
             return true
         }
-        return reseal(path, data: data, stamp: before, context: context, previous: previous, token: token)
+        return reseal(file, data: data, stamp: before, context: context, previous: previous, token: token)
     }
 
-    private static func reseal(_ path: String, data: Data, stamp before: FileStamp, context: Context, previous: Data, token: Data) -> Bool {
+    private static func reseal(_ file: URL, data: Data, stamp before: FileStamp, context: Context, previous: Data, token: Data) -> Bool {
+        let path = file.path
         let staging = URL(fileURLWithPath: context.root).appendingPathComponent(resealingDirectoryName)
         let staged = staging.appendingPathComponent(UUID().uuidString)
-        defer { unlink(staged.path) }
+        defer { PlatformFiles.remove(staged) }
         do {
             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let plain = try open(data, key: previous, binding: context.binding).data
@@ -442,12 +461,8 @@ public enum AIAssistantEncryptedStorage {
         guard !locked, rotationToken(context.root) == token else { return false }
         guard stamp(path) == before else { return true }
         rotationHook?("renaming")
-        guard rename(staged.path, path) == 0 else { return false }
-        let directory = openForReading((path as NSString).deletingLastPathComponent)
-        if directory >= 0 {
-            _ = fsync(directory)
-            close(directory)
-        }
+        guard PlatformFiles.move(staged, over: file) else { return false }
+        flushDirectory(file.deletingLastPathComponent())
         try? FileManager.default.setAttributes([.modificationDate: before.modificationDate], ofItemAtPath: path)
         unflushedRoots.insert(context.root)
         if let after = stamp(path) { knownFiles[context.root, default: [:]][path] = after }
@@ -458,10 +473,7 @@ public enum AIAssistantEncryptedStorage {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
         for name in names where name.hasPrefix(stagingPrefix) && UUID(uuidString: String(name.dropFirst(stagingPrefix.count))) != nil {
             lock.lock()
-            var info = stat()
-            if lstat(directory.path + "/" + name, &info) == 0, info.st_mode & S_IFMT == S_IFREG {
-                unlink(directory.path + "/" + name)
-            }
+            if stamp(directory.path + "/" + name) != nil { PlatformFiles.remove(directory.appendingPathComponent(name)) }
             lock.unlock()
         }
     }
@@ -719,12 +731,8 @@ public enum AIAssistantEncryptedStorage {
         if let legacySource {
             guard (try? Data(contentsOf: file)) == legacySource else { throw Failure.unavailable }
         }
-        guard rename(staged.path, file.path) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-        let directoryDescriptor = openForReading(directory.path)
-        if directoryDescriptor >= 0 {
-            _ = fsync(directoryDescriptor)
-            close(directoryDescriptor)
-        }
+        guard PlatformFiles.move(staged, over: file) else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        flushDirectory(directory)
         if previousKeys[context.root] != nil, let written = stamp(context.path) {
             knownFiles[context.root, default: [:]][context.path] = written
         }
@@ -771,7 +779,7 @@ public enum AIAssistantEncryptedStorage {
         do {
             let data = try read(from: file)
             if cache == nil {
-                let directory = FileManager.default.temporaryDirectory.appendingPathComponent("assistant-decrypted").appendingPathComponent("\(getpid())-" + UUID().uuidString)
+                let directory = FileManager.default.temporaryDirectory.appendingPathComponent("assistant-decrypted").appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)-" + UUID().uuidString)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 cache = directory
             }
@@ -793,6 +801,11 @@ public enum AIAssistantEncryptedStorage {
     }
 }
 
-private func openForReading(_ path: String) -> Int32 {
-    return open(path, O_RDONLY)
+private func flushDirectory(_ directory: URL) {
+    #if !os(Windows)
+    let descriptor = open(directory.path, O_RDONLY)
+    guard descriptor >= 0 else { return }
+    _ = fsync(descriptor)
+    close(descriptor)
+    #endif
 }
