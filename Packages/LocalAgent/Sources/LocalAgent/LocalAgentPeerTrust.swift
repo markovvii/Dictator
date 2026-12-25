@@ -7,7 +7,7 @@ final class LocalAgentPeerTrust {
     static let lifetime: TimeInterval = 60
 
     struct Peer: Hashable {
-        let pid: pid_t
+        let pid: Int32
         let pidVersion: UInt32
         let requirement: String
     }

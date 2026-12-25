@@ -176,7 +176,11 @@ public struct LocalAgentClient {
         if isSandboxed {
             return shared.map { [$0] } ?? []
         }
+        #if os(Windows)
+        let home = NSHomeDirectory()
+        #else
         let home = getpwuid(getuid()).flatMap { String(validatingUTF8: $0.pointee.pw_dir) } ?? NSHomeDirectory()
+        #endif
         let support = (home as NSString).appendingPathComponent("Library/Application Support/AgentHarness/agent.sock")
         return [support] + (shared.map { [$0] } ?? [])
     }
