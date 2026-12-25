@@ -144,8 +144,8 @@ final class AIAssistantAgentMessageTests: LocalAgentTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data(old.utf8).write(to: directory.appendingPathComponent("history.json"))
         let history = AIAssistantHistory(directory: directory)
-        XCTAssertEqual(history.records.count, 1)
-        XCTAssertNil(history.records[0].sender)
+        XCTAssertEqual(history.records.map(\.text), ["hello"])
+        XCTAssertEqual(history.records.map(\.sender), [nil])
     }
 
     func testAnAgentsChatIsCreatedWithoutLeavingTheOneOnScreen() throws {

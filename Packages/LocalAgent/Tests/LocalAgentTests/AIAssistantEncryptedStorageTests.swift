@@ -32,6 +32,42 @@ final class AIAssistantEncryptedStorageTests: LocalAgentTestCase {
         XCTAssertEqual(try Data(contentsOf: file), ciphertext)
     }
 
+    func testFirstWriteThroughAnAliasResolvesBothNewAndExistingProfiles() throws {
+        let manager = FileManager.default
+        let target = directory.deletingLastPathComponent().appendingPathComponent("profiles-\(UUID().uuidString)")
+        try manager.createDirectory(at: target.appendingPathComponent("existing"), withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: target) }
+        let alias = directory.appendingPathComponent("alias")
+        #if os(Windows)
+        // A directory junction needs neither symlink privileges nor enabled 8.3 names.
+        let command = Process()
+        let systemRoot = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
+        command.executableURL = URL(fileURLWithPath: systemRoot).appendingPathComponent("System32/cmd.exe")
+        command.currentDirectoryURL = directory
+        command.arguments = ["/d", "/c", "mklink", "/J", "alias", "..\\" + target.lastPathComponent]
+        try command.run()
+        command.waitUntilExit()
+        XCTAssertEqual(command.terminationStatus, 0)
+        #else
+        try manager.createSymbolicLink(at: alias, withDestinationURL: target)
+        #endif
+        defer { try? manager.removeItem(at: alias) }
+
+        let data = Data("draft".utf8)
+        XCTAssertThrowsError(try AIAssistantEncryptedStorage.write(data, to: alias.appendingPathComponent("outside/draft.txt")))
+        XCTAssertFalse(manager.fileExists(atPath: target.appendingPathComponent("outside").path))
+
+        for name in ["existing", "new"] {
+            let profile = alias.appendingPathComponent(name)
+            AIAssistantEncryptedStorage.configure(rootDirectory: profile, key: key, legacyPreferences: nil)
+            let file = profile.appendingPathComponent("chat-2/draft.txt")
+            XCTAssertFalse(manager.fileExists(atPath: file.deletingLastPathComponent().path))
+            XCTAssertNoThrow(try AIAssistantEncryptedStorage.write(data, to: file), name)
+            XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: file), data, name)
+            XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: target.appendingPathComponent(name + "/chat-2/draft.txt")), data, name)
+        }
+    }
+
     func testEveryCiphertextByteIsAuthenticatedIncludingTheHeader() throws {
         let file = directory.appendingPathComponent("history.json")
         try AIAssistantEncryptedStorage.write(Data("sensitive".utf8), to: file)
