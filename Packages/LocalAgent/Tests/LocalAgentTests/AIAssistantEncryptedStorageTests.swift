@@ -18,6 +18,79 @@ final class AIAssistantEncryptedStorageTests: LocalAgentTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    #if os(Windows)
+    func testDocumentVersionFollowsReplacementBackupAndRemoval() throws {
+        let file = directory.appendingPathComponent("history.json")
+        let copy = directory.appendingPathComponent("history.damaged-1.json")
+        let moved = directory.appendingPathComponent("history.damaged-2.json")
+        func marked(_ url: URL) -> Bool {
+            FileManager.default.fileExists(atPath: directory.appendingPathComponent(".assistant-v2-\(url.lastPathComponent).mark").path)
+        }
+        let bytes = Data("[]".utf8)
+        try AIAssistantEncryptedStorage.write(bytes, to: file)
+        XCTAssertTrue(marked(file))
+        let saved = try Data(contentsOf: file)
+        try saved.write(to: file)
+        XCTAssertTrue(marked(file))
+        XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: file), bytes)
+        try AIAssistantEncryptedStorage.keepAside(file, at: copy, keepingOriginal: true)
+        XCTAssertTrue(marked(file))
+        XCTAssertTrue(marked(copy))
+        XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: copy), bytes)
+        try AIAssistantEncryptedStorage.keepAside(file, at: moved, keepingOriginal: false)
+        XCTAssertFalse(marked(file))
+        XCTAssertTrue(marked(moved))
+        XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: moved), bytes)
+        AIAssistantEncryptedStorage.removeItem(at: copy)
+        AIAssistantEncryptedStorage.remove(moved)
+        XCTAssertFalse(marked(copy))
+        XCTAssertFalse(marked(moved))
+        try bytes.write(to: file)
+        XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: file), bytes)
+        XCTAssertTrue(marked(file))
+    }
+
+    func testWidgetPageVersionFollowsOnlyThePageRemovedByCleanup() throws {
+        let pages = AIAssistantWidgetPages(directory: directory)
+        let name = AIAssistantWidgetPages.name("kept")
+        let page = pages.directory.appendingPathComponent(name + ".html")
+        let version = directory.appendingPathComponent(".assistant-widget-v2-\(page.lastPathComponent).mark")
+        let other = directory.appendingPathComponent(page.lastPathComponent)
+        let otherVersion = directory.appendingPathComponent(".assistant-v2-\(other.lastPathComponent).mark")
+        try AIAssistantEncryptedStorage.write(Data("kept".utf8), to: page)
+        try AIAssistantEncryptedStorage.write(Data("other".utf8), to: other)
+        pages.removeUnused(keeping: [name])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: pages.directory.path), [page.lastPathComponent])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: version.path))
+        pages.removeUnused(keeping: [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: pages.directory.path), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: version.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: otherVersion.path))
+        XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: other), Data("other".utf8))
+    }
+
+    func testWidgetFolderNameAtStorageRootDoesNotPlaceMarkersOutsideIt() throws {
+        let root = AIAssistantTestStorage.configure(directory.appendingPathComponent(AIAssistantWidgetPages.folder))
+        let file = root.appendingPathComponent(AIAssistantWidgetPages.name("page") + ".html")
+        try AIAssistantEncryptedStorage.write(Data("page".utf8), to: file)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(".assistant-v2-\(file.lastPathComponent).mark").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(".assistant-widget-v2-\(file.lastPathComponent).mark").path))
+    }
+
+    func testVersionNameConflictLeavesLegacySourceAvailableForRetry() throws {
+        let file = directory.appendingPathComponent("legacy.json")
+        let version = directory.appendingPathComponent(".assistant-v2-legacy.json.mark")
+        let legacy = Data("[]".utf8)
+        try legacy.write(to: file)
+        try FileManager.default.createDirectory(at: version, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try AIAssistantEncryptedStorage.read(from: file))
+        XCTAssertEqual(try Data(contentsOf: file), legacy)
+        try FileManager.default.removeItem(at: version)
+        XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: file), legacy)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: version.path))
+    }
+    #endif
+
     func testLegacyHistoryMigratesWithoutChangingMessagesOrIDs() throws {
         let file = directory.appendingPathComponent("history.json")
         let records = [AIAssistantRecord(id: 7, outgoing: true, text: "private legacy text", date: 123)]
@@ -266,11 +339,11 @@ final class AIAssistantEncryptedStorageTests: LocalAgentTestCase {
         let file = directory.appendingPathComponent("history.json")
         let plaintext = Data("[]".utf8)
         try plaintext.write(to: file)
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+        let restoreWrites = try AIAssistantTestStorage.denyWrites(in: directory)
+        defer { XCTAssertNoThrow(try restoreWrites()) }
         XCTAssertThrowsError(try AIAssistantEncryptedStorage.read(from: file))
         XCTAssertEqual(try Data(contentsOf: file), plaintext)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        try restoreWrites()
         XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: file), plaintext)
         XCTAssertNotEqual(try Data(contentsOf: file), plaintext)
     }
@@ -402,11 +475,11 @@ final class AIAssistantEncryptedStorageTests: LocalAgentTestCase {
         defer { preferences.removePersistentDomain(forName: suite) }
         let name = "ai_assistant_failed_prompt_4"
         preferences.set("pending request", forKey: name)
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+        let restoreWrites = try AIAssistantTestStorage.denyWrites(in: directory)
+        defer { XCTAssertNoThrow(try restoreWrites()) }
         XCTAssertThrowsError(try AIAssistantEncryptedStorage.migrateLegacyPreferences(preferences, rootDirectory: directory))
         XCTAssertEqual(preferences.string(forKey: name), "pending request")
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        try restoreWrites()
         try AIAssistantEncryptedStorage.migrateLegacyPreferences(preferences, rootDirectory: directory)
         XCTAssertNil(preferences.string(forKey: name))
         XCTAssertEqual(try AIAssistantEncryptedStorage.recoverLegacyPrompt(name, to: directory.appendingPathComponent("chat-4/failed-prompt.txt"), confirmed: true), "pending request")

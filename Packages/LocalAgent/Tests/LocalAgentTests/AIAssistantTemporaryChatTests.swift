@@ -117,6 +117,7 @@ final class AIAssistantTemporaryChatTests: LocalAgentTestCase {
         XCTAssertTrue(AIAssistantHistory(directory: root, persistent: false).records.isEmpty, "a temporary history never reads an old file either")
     }
 
+    #if !os(Windows)
     func testAStreamFromATemporaryChatIsMarkedAndUntitled() {
         let path = NSTemporaryDirectory() + "la-temp-\(getpid()).sock"
         let server = TestSocket.listening(at: path, backlog: 2)
@@ -154,4 +155,5 @@ final class AIAssistantTemporaryChatTests: LocalAgentTestCase {
         XCTAssertFalse(received[1].contains("\"temporary\""), received[1])
         XCTAssertTrue(received[1].contains("\"title\":\"Plans\""), received[1])
     }
+    #endif
 }

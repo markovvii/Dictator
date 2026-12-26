@@ -20,6 +20,20 @@ final class LocalAgentClientTests: LocalAgentTestCase {
         XCTAssertEqual(client.telegramBot(), .bot(nil))
     }
 
+    #if os(Windows)
+    func testOrdinaryFileIsNotAnAgentEndpoint() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([42]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let client = LocalAgentClient(socketPath: file.path, requirement: nil)
+        XCTAssertFalse(client.isAvailable)
+        XCTAssertFalse(LocalAgentSocketWatcher.isSocket(file.path))
+        XCTAssertNil(LocalAgentSocketWatcher.nearestDirectory(of: file.path))
+        XCTAssertEqual(client.send(chat: 1, text: "hi").map { _ in "" }, .failure(.unavailable))
+        XCTAssertEqual(client.telegramBot(), .bot(nil))
+        XCTAssertEqual(try Data(contentsOf: file), Data([42]))
+    }
+    #else
     func testTelegramBotOverUnixSocket() {
         let path = NSTemporaryDirectory() + "la-tgbot-\(getpid()).sock"
         let (server, done) = serveOnce(path, body: "{\"username\":\"@dictator_bot\",\"user_id\":77,\"inline\":true,\"paired\":true}")
@@ -205,6 +219,7 @@ final class LocalAgentClientTests: LocalAgentTestCase {
         XCTAssertEqual(request.permissions?.blockedChats, ["@bank"])
         XCTAssertEqual(request.permissions?.rule(for: "list_chats"), .allow)
     }
+    #endif
 
     func testBrokenPolicyFailsClosedAndFullAccessIsHonoured() {
         XCTAssertFalse(LocalAgentPermissions.decode("nonsense").enabled)

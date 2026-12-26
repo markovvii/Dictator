@@ -406,6 +406,7 @@ final class AIAssistantConnectionTests: LocalAgentTestCase {
         XCTAssertEqual(launches, 2, "dying again right after that relaunch waits again")
     }
 
+    #if !os(Windows)
     func testAHarnessThatQuitIsNotRelaunchedByALeftoverSharedSocketButACrashedOneIs() {
         let leftoverShared = ScriptedAgentServer("quit-shared")
         defer { leftoverShared.stop() }
@@ -432,6 +433,7 @@ final class AIAssistantConnectionTests: LocalAgentTestCase {
         XCTAssertEqual(service.currentConnection, .notRunning)
         XCTAssertEqual(launches, 1, "a crash leaves the harness socket behind, and that still brings the harness back")
     }
+    #endif
 
     func testTheSwitchSurvivesAnUnverifiedPairing() {
         let unverified = LocalAgentStatus(["phase": "ready", "paired": false, "pairing": "unverified"])
@@ -479,6 +481,7 @@ final class AIAssistantConnectionTests: LocalAgentTestCase {
         XCTAssertTrue(service.isEnabled)
     }
 
+    #if !os(Windows)
     func testPairingRequestRecoversAfterLateHandlerBlockedPresentationDisconnectAndActivation() {
         let server = ScriptedAgentServer("pairing-prompt")
         defer { server.stop() }
@@ -596,6 +599,7 @@ final class AIAssistantConnectionTests: LocalAgentTestCase {
         XCTAssertEqual(service.currentConnection.status?.pairingRequested, false)
         XCTAssertTrue(server.requests.contains(where: { $0.contains("POST /v1/pair ") }))
     }
+    #endif
 
     private func drainMain() {
         let done = expectation(description: "main")

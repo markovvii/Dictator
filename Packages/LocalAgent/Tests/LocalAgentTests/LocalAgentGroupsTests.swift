@@ -75,6 +75,7 @@ final class LocalAgentGroupModelTests: LocalAgentTestCase {
     }
 }
 
+#if !os(Windows)
 private final class OneShotHarness {
     let path: String
     let served: XCTestExpectation
@@ -127,6 +128,7 @@ private final class OneShotHarness {
         unlink(path)
     }
 }
+#endif
 
 final class LocalAgentGroupClientTests: LocalAgentTestCase {
     private func event(_ line: String) -> LocalAgentGroupEvent? {
@@ -156,6 +158,7 @@ final class LocalAgentGroupClientTests: LocalAgentTestCase {
         XCTAssertNil(event(#"{"hello": 1}"#))
     }
 
+    #if !os(Windows)
     func testGroupStreamDeliversInterleavedMembers() throws {
         let lines = [
             #"{"transcript": "plan Lisbon"}"#,
@@ -295,6 +298,7 @@ final class LocalAgentGroupClientTests: LocalAgentTestCase {
         wait(for: [removal.served], timeout: 5)
         removal.finish()
     }
+    #endif
 }
 
 final class LocalAgentGroupAccessTests: LocalAgentTestCase {

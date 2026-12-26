@@ -294,6 +294,7 @@ final class LocalAgentTelegramBotSourceTests: LocalAgentTestCase {
         XCTAssertEqual(fetcher.fetches, 3)
     }
 
+    #if !os(Windows)
     func testWatcherNoticesDictatorSocket() throws {
         let directory = NSTemporaryDirectory() + "tgbot-\(getpid())-\(UInt32.random(in: 0 ..< .max))"
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
@@ -319,4 +320,5 @@ final class LocalAgentTelegramBotSourceTests: LocalAgentTestCase {
         XCTAssertEqual(source.cached, bot)
         XCTAssertEqual(fetcher.fetches, 2)
     }
+    #endif
 }

@@ -1,3 +1,4 @@
+#if !os(Windows)
 import XCTest
 import Foundation
 import PlatformServices
@@ -213,3 +214,4 @@ final class LocalAgentSocketWatcherTests: LocalAgentTestCase {
         XCTAssertEqual(events.count, 1)
     }
 }
+#endif

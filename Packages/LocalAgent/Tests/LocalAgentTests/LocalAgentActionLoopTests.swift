@@ -3,6 +3,7 @@ import Foundation
 import SwiftSignalKit
 @testable import LocalAgent
 
+#if !os(Windows)
 private final class ClosingServer {
     let path: String
     private let fd: Int32
@@ -47,8 +48,10 @@ private func eventually(_ timeout: TimeInterval = 10, _ condition: () -> Bool) -
     }
     return condition()
 }
+#endif
 
 final class LocalAgentActionLoopTests: LocalAgentTestCase {
+    #if !os(Windows)
     func testTheActionLoopRunsOnlyWhileTheDictatorSocketExists() throws {
         let directory = (NSTemporaryDirectory() as NSString).appendingPathComponent("la-loop-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
@@ -97,6 +100,7 @@ final class LocalAgentActionLoopTests: LocalAgentTestCase {
         service.stop()
         XCTAssertTrue(eventually { !service.isLoopRunning })
     }
+    #endif
 
     func testModelInfoIsFetchedWhenTheStatusChangesAndRarelyOtherwise() {
         let status = LocalAgentStatus(phase: .ready, ready: true, paired: true, hasKey: true, provider: "openai", model: "a")

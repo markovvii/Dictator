@@ -384,8 +384,8 @@ final class AIAssistantDamagedStorageTests: LocalAgentTestCase {
         stored["conversations"] = list
         try JSONSerialization.data(withJSONObject: stored).writeAssistantFixture(to: file)
         let damaged = try Data(assistantContentsOf: file)
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+        let restoreWrites = try AIAssistantTestStorage.denyWrites(in: directory)
+        defer { XCTAssertNoThrow(try restoreWrites()) }
 
         let reopened = AIAssistantConversations(directory: directory)
         XCTAssertEqual(names("conversations.damaged-"), [])
@@ -437,8 +437,8 @@ final class AIAssistantDamagedStorageTests: LocalAgentTestCase {
         let file = directory.appendingPathComponent("history.json")
         let garbage = Data("{\"this is\": not a history".utf8)
         try garbage.writeAssistantFixture(to: file)
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path) }
+        let restoreWrites = try AIAssistantTestStorage.denyWrites(in: directory, mode: 0o555)
+        defer { XCTAssertNoThrow(try restoreWrites()) }
 
         let history = AIAssistantHistory(directory: directory)
         XCTAssertTrue(history.records.isEmpty)
@@ -500,7 +500,7 @@ final class AIAssistantDamagedStorageTests: LocalAgentTestCase {
         let saver = AIAssistantHistorySaver.saver(for: folder.appendingPathComponent("history.json"))
         let deadline = Date().addingTimeInterval(10)
         while !saver.isWriting, Date() < deadline {
-            usleep(100)
+            Thread.sleep(forTimeInterval: 0.0001)
         }
         XCTAssertTrue(saver.isWriting, "the write never began")
         XCTAssertEqual(AIAssistantHistory(directory: folder).records.last?.text, "the newest message", "a second reader waits for the write instead of reading the file from before it")

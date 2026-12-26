@@ -1,3 +1,4 @@
+#if !os(Windows)
 import Foundation
 import XCTest
 
@@ -65,3 +66,4 @@ private func listenOnSocket(_ server: Int32, _ backlog: Int32) -> Int32 {
 private func connectSocket(_ client: Int32, _ address: UnsafePointer<sockaddr>, _ length: socklen_t) -> Int32 {
     return connect(client, address, length)
 }
+#endif

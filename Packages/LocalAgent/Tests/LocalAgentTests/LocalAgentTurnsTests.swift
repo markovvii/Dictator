@@ -84,6 +84,7 @@ final class LocalAgentTurnsTests: LocalAgentTestCase {
         XCTAssertNil(LocalAgentTurnInfo(["state": "done"]))
     }
 
+    #if !os(Windows)
     private func serve(_ path: String, _ responses: [(check: (String) -> Void, body: String)]) -> (Int32, XCTestExpectation) {
         let server = TestSocket.listening(at: path, backlog: 4)
         let done = expectation(description: "served")
@@ -147,4 +148,5 @@ final class LocalAgentTurnsTests: LocalAgentTestCase {
         wait(for: [done], timeout: 5)
         XCTAssertEqual(result, .failure(.agent("HTTP 200")), "no turn id, so there is nothing to reattach to")
     }
+    #endif
 }

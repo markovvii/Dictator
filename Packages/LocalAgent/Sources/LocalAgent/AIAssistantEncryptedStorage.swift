@@ -113,7 +113,68 @@ public enum AIAssistantEncryptedStorage {
         return stamp
     }
 
-    private static func isEncryptedFile(_ file: URL) -> Bool {
+    #if os(Windows)
+    // The marker follows the document name across replacement of the file itself.
+    private static func versionFile(_ file: URL) -> URL {
+        let directory = file.deletingLastPathComponent()
+        let sibling = directory.appendingPathComponent(".assistant-v2-\(file.lastPathComponent).mark")
+        // The widget page directory contains only pages. Keep new markers beside the owning history.
+        guard directory.lastPathComponent == AIAssistantWidgetPages.folder,
+              file.pathExtension == "html", AIAssistantWidgetPages.isName(file.deletingPathExtension().lastPathComponent),
+              PlatformFiles.kind(sibling) == .missing else { return sibling }
+        let version = directory.deletingLastPathComponent().appendingPathComponent(".assistant-widget-v2-\(file.lastPathComponent).mark")
+        lock.lock()
+        defer { lock.unlock() }
+        guard let root = configuredRoot(for: file), configuredRoot(for: version) == root else { return sibling }
+        return version
+    }
+
+    private static func hasVersion(_ file: URL) throws -> Bool {
+        let version = versionFile(file)
+        if PlatformFiles.kind(version) == .missing { return false }
+        guard PlatformFiles.contents(version, maximumLength: 0) != nil else { throw Failure.unavailable }
+        return true
+    }
+
+    private static func withVersion(at file: URL, publish: () throws -> Void) throws {
+        if try hasVersion(file) { return try publish() }
+        let version = versionFile(file)
+        // Never mark an existing legacy document before its replacement succeeds.
+        let reserved: URL
+        switch PlatformFiles.kind(file) {
+        case .missing: reserved = version
+        case .file: reserved = file.deletingLastPathComponent().appendingPathComponent(stagingPrefix + UUID().uuidString)
+        case .directory, .other: throw Failure.unavailable
+        }
+        guard PlatformFiles.create(reserved, with: []) else { throw Failure.unavailable }
+        do {
+            try publish()
+            if reserved != version { try Platform.current.regularFiles.moveFile(reserved.path, toUnused: version.path) }
+        } catch {
+            PlatformFiles.remove(reserved)
+            throw error
+        }
+    }
+
+    private static func removeVersion(_ file: URL) {
+        if (try? hasVersion(file)) == true { PlatformFiles.remove(versionFile(file)) }
+    }
+    #endif
+
+    private static func publish(_ staged: URL, over file: URL) throws {
+        #if os(Windows)
+        try withVersion(at: file) {
+            guard PlatformFiles.move(staged, over: file) else { throw Failure.unavailable }
+        }
+        #else
+        guard PlatformFiles.move(staged, over: file) else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        #endif
+    }
+
+    private static func isEncryptedFile(_ file: URL) throws -> Bool {
+        #if os(Windows)
+        if try hasVersion(file) { return true }
+        #endif
         #if canImport(Darwin)
         return getxattr(file.path, encryptedAttribute, nil, 0, 0, XATTR_NOFOLLOW) >= 0
         #else
@@ -317,24 +378,46 @@ public enum AIAssistantEncryptedStorage {
     static func keepAside(_ file: URL, at target: URL, keepingOriginal: Bool) throws {
         lock.lock()
         defer { lock.unlock() }
-        if keepingOriginal {
-            try FileManager.default.copyItem(at: file, to: target)
-            #if canImport(Glibc)
-            var info = stat()
-            if lstat(file.path, &info) == 0 {
-                utimensat(AT_FDCWD, target.path, [info.st_atim, info.st_mtim], AT_SYMLINK_NOFOLLOW)
+        func keep() throws {
+            if keepingOriginal {
+                try FileManager.default.copyItem(at: file, to: target)
+                #if canImport(Glibc)
+                var info = stat()
+                if lstat(file.path, &info) == 0 {
+                    utimensat(AT_FDCWD, target.path, [info.st_atim, info.st_mtim], AT_SYMLINK_NOFOLLOW)
+                }
+                #endif
+            } else {
+                try FileManager.default.moveItem(at: file, to: target)
             }
-            #endif
-        } else {
-            try FileManager.default.moveItem(at: file, to: target)
         }
+        #if os(Windows)
+        if try isEncryptedFile(file) {
+            try withVersion(at: target, publish: keep)
+            if !keepingOriginal { removeVersion(file) }
+        } else {
+            try keep()
+        }
+        #else
+        try keep()
+        #endif
         if let root = configuredRoot(for: target) { revoke(root) }
     }
 
     public static func removeItem(at url: URL) {
         lock.lock()
         defer { lock.unlock() }
+        removeDocument(url)
+    }
+
+    private static func removeDocument(_ url: URL) {
+        #if os(Windows)
+        let document = PlatformFiles.kind(url) == .file && configuredRoot(for: url) != nil
+        guard (try? FileManager.default.removeItem(at: url)) != nil else { return }
+        if document { removeVersion(url) }
+        #else
         try? FileManager.default.removeItem(at: url)
+        #endif
     }
 
     private static func isMissing(_ error: Error) -> Bool {
@@ -447,7 +530,8 @@ public enum AIAssistantEncryptedStorage {
         guard let before = stamp(path) else { return !FileManager.default.fileExists(atPath: path) }
         guard let data = try? Data(contentsOf: file) else { return !FileManager.default.fileExists(atPath: path) }
         guard stamp(path) == before else { return true }
-        if !(data.starts(with: encryptedPrefix) || isEncryptedFile(file)) || authenticates(data, key: context.key, binding: context.binding) || !authenticates(data, key: previous, binding: context.binding) {
+        guard let marked = try? (data.starts(with: encryptedPrefix) || isEncryptedFile(file)) else { return false }
+        if !marked || authenticates(data, key: context.key, binding: context.binding) || !authenticates(data, key: previous, binding: context.binding) {
             remember(path, before, root: root, token: token)
             return true
         }
@@ -477,7 +561,7 @@ public enum AIAssistantEncryptedStorage {
         guard !locked, rotationToken(context.root) == token else { return false }
         guard stamp(path) == before else { return true }
         rotationHook?("renaming")
-        guard PlatformFiles.move(staged, over: file) else { return false }
+        guard (try? publish(staged, over: file)) != nil else { return false }
         flushDirectory(file.deletingLastPathComponent())
         try? FileManager.default.setAttributes([.modificationDate: before.modificationDate], ofItemAtPath: path)
         unflushedRoots.insert(context.root)
@@ -568,7 +652,8 @@ public enum AIAssistantEncryptedStorage {
         if prefix == legacyMarker {
             return !upgrading || upgradeLegacy(file)
         }
-        guard !isEncryptedFile(file), !prefix.starts(with: encryptedPrefix) else { return true }
+        guard let marked = try? isEncryptedFile(file) else { return false }
+        guard !marked, !prefix.starts(with: encryptedPrefix) else { return true }
         return (try? read(from: file)) != nil
     }
 
@@ -607,7 +692,7 @@ public enum AIAssistantEncryptedStorage {
             let identifier = authenticate(Data(file.path.utf8), key: key).map { String(format: "%02x", $0) }.joined()
             try? FileManager.default.removeItem(at: cache.appendingPathComponent(identifier))
         }
-        try? FileManager.default.removeItem(at: file)
+        removeDocument(file)
     }
 
     private static func key(for file: URL) throws -> Data {
@@ -702,7 +787,7 @@ public enum AIAssistantEncryptedStorage {
         defer { lock.unlock() }
         let context = try self.context(for: file)
         let data = try Data(contentsOf: file)
-        if data.starts(with: encryptedPrefix) || isEncryptedFile(file) {
+        if try data.starts(with: encryptedPrefix) || isEncryptedFile(file) {
             let opened = try open(data, context: context)
             if opened.previous {
                 previousKeyReads[context.root, default: []].insert(context.path)
@@ -726,7 +811,7 @@ public enum AIAssistantEncryptedStorage {
         let key = context.key
         if FileManager.default.fileExists(atPath: file.path) {
             let existing = try Data(contentsOf: file)
-            if existing.starts(with: encryptedPrefix) || isEncryptedFile(file) { _ = try open(existing, context: context) }
+            if try existing.starts(with: encryptedPrefix) || isEncryptedFile(file) { _ = try open(existing, context: context) }
         }
         var encrypted: Data? = try seal(data, key: key, binding: context.binding)
         let directory = file.deletingLastPathComponent()
@@ -747,7 +832,7 @@ public enum AIAssistantEncryptedStorage {
         if let legacySource {
             guard (try? Data(contentsOf: file)) == legacySource else { throw Failure.unavailable }
         }
-        guard PlatformFiles.move(staged, over: file) else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        try publish(staged, over: file)
         flushDirectory(directory)
         if previousKeys[context.root] != nil, let written = stamp(context.path) {
             knownFiles[context.root, default: [:]][context.path] = written

@@ -186,7 +186,7 @@ final class LocalAgentPeerTrustTests: LocalAgentTestCase {
         let codeSigning = Platform.headless().codeSigning
         let trust = LocalAgentPeerTrust(makeRequirement: { codeSigning.requirement($0) }, check: { _, _ in true })
         for text in [requirement, "anchor apple", ""] {
-            XCTAssertFalse(trust.satisfies(peer(pid: getpid(), pidVersion: 7), requirement: text))
+            XCTAssertFalse(trust.satisfies(peer(pid: ProcessInfo.processInfo.processIdentifier, pidVersion: 7), requirement: text))
         }
         XCTAssertEqual(trust.validityChecks, 0)
     }
@@ -224,7 +224,7 @@ final class LocalAgentPeerTrustTests: LocalAgentTestCase {
         }
         XCTAssertEqual(trust.validityChecks, 6)
     }
-    #else
+    #elseif !os(Windows)
     func testARealSocketPeerIsKnownButNeverTrusted() throws {
         let path = NSTemporaryDirectory() + "la-trust-\(getpid()).sock"
         let server = TestSocket.listening(at: path, backlog: 16)

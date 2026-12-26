@@ -36,6 +36,19 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
     }
 
+    #if os(Windows)
+    func testUnavailableTransferFolderCannotReadOrRemoveFiles() throws {
+        let ref = LocalAgentTransferRef(name: String(repeating: "a", count: 32), bytes: 1,
+                                        sha256: String(repeating: "b", count: 64), key: key, iv: iv)
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        let file = folder.url.appendingPathComponent(ref.name)
+        try Data([42]).write(to: file)
+        XCTAssertEqual(folder.data(ref, limit: 1), .failure(.unavailable))
+        folder.remove(ref.name)
+        XCTAssertEqual(folder.sweep(olderThan: 0), 0)
+        XCTAssertEqual(try Data(contentsOf: file), Data([42]))
+    }
+    #else
     func testRoundTripIsEncryptedOnDiskVerifiedAndDeleted() throws {
         let data = bytes(2 * LocalAgentFileTransfer.chunkSize + 11)
         let ref = try XCTUnwrap(folder.write(LocalAgentPayload(data: data)))
@@ -64,6 +77,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
         XCTAssertEqual(try deep.data(ref, limit: 100).get(), data)
     }
     #endif
+    #endif
 
     func testPiecesOfEverySizeGiveTheBytesOfOpenSSL() throws {
         let data = Data((0 ..< 5000).map { UInt8(truncatingIfNeeded: $0 * 31 + ($0 >> 8)) }), key = Data(0 ..< 32)
@@ -84,12 +98,14 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
         }
     }
 
+    #if !os(Windows)
     func testWrongKeyFailsTheHash() throws {
         let data = bytes(5000)
         let ref = try XCTUnwrap(folder.write(LocalAgentPayload(data: data)))
         let other = LocalAgentTransferRef(name: ref.name, bytes: ref.bytes, sha256: ref.sha256, key: key, iv: iv)
         XCTAssertEqual(folder.data(other, limit: 10_000), .failure(.hashMismatch))
     }
+    #endif
 
     func testReaderPayloadIsReadInPiecesLikeMediaBox() throws {
         let data = bytes(LocalAgentFileTransfer.chunkSize + 4097)
@@ -103,9 +119,14 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
         })
         XCTAssertEqual(payload.data(), data)
         XCTAssertEqual(payload.base64().flatMap { Data(base64Encoded: $0) }, data)
+        #if os(Windows)
+        XCTAssertNil(folder.write(payload))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.url.path))
+        #else
         let ref = try XCTUnwrap(folder.write(payload))
         XCTAssertGreaterThan(calls, 3)
         XCTAssertEqual(try folder.data(ref, limit: data.count).get(), data)
+        #endif
     }
 
     func testRefsAreValidatedByShapeAndSize() {
@@ -143,10 +164,15 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
 
         let modern = try XCTUnwrap(LocalAgentFileTransfer.encode(json, folder: folder))
         let modernObject = try object(modern.body)
+        XCTAssertEqual(((modernObject["files"] as? [[String: Any]])?.first?["data"] as? String).flatMap { Data(base64Encoded: $0) }, small, "small payloads stay inline")
+        #if os(Windows)
+        XCTAssertEqual(modern.materialized.files, [])
+        XCTAssertEqual((modernObject["audio"] as? String).flatMap { Data(base64Encoded: $0) }, big)
+        #else
         let ref = try XCTUnwrap(LocalAgentTransferRef(modernObject["audio"]))
         XCTAssertEqual(modern.materialized.files, [ref.name])
-        XCTAssertEqual(((modernObject["files"] as? [[String: Any]])?.first?["data"] as? String).flatMap { Data(base64Encoded: $0) }, small, "small payloads stay inline")
         XCTAssertEqual(try folder.data(ref, limit: big.count).get(), big)
+        #endif
 
         let plain = try XCTUnwrap(LocalAgentFileTransfer.encode(["text": "hi"], folder: folder))
         XCTAssertEqual(try object(plain.body)["text"] as? String, "hi")
@@ -157,6 +183,10 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
         let json: [String: Any] = ["id": "1", "ok": true, "result": ["name": "clip.mov", "bytes": big.count, "data": LocalAgentPayload(data: big)]]
         let encoded = try XCTUnwrap(LocalAgentFileTransfer.encode(json, folder: folder, declaringUnder: "result"))
         let body = try object(encoded.body)
+        #if os(Windows)
+        XCTAssertNil(body["transfers"])
+        XCTAssertEqual(((body["result"] as? [String: Any])?["data"] as? String).flatMap { Data(base64Encoded: $0) }, big)
+        #else
         let result = try XCTUnwrap(body["result"] as? [String: Any])
         XCTAssertTrue(result["data"] is NSNull, "the result itself carries no reference")
         XCTAssertFalse(LocalAgentFileTransfer.containsReference(result))
@@ -167,6 +197,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
         let ref = try XCTUnwrap(LocalAgentTransferRef(fields))
         XCTAssertEqual(encoded.materialized.files, [ref.name])
         XCTAssertEqual(try folder.data(ref, limit: big.count).get(), big)
+        #endif
 
         let inline = try XCTUnwrap(LocalAgentFileTransfer.encode(json, folder: nil, declaringUnder: "result"))
         let inlineBody = try object(inline.body)
@@ -174,6 +205,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
         XCTAssertEqual(((inlineBody["result"] as? [String: Any])?["data"] as? String).flatMap { Data(base64Encoded: $0) }, big)
     }
 
+    #if !os(Windows)
     func testIncomingRefsBecomeDataAtTheServiceAndNowhereElse() throws {
         let data = bytes(LocalAgentFileTransfer.threshold * 2)
         let ref = try XCTUnwrap(folder.write(LocalAgentPayload(data: data)))
@@ -195,6 +227,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
         XCTAssertEqual((message["file"] as? [String: Any])?["data"] as? Data, data)
         XCTAssertEqual(LocalAgentFileTransfer.resolveEventParams(["widget": ["file": "x", "sha256": "y"]], folder: folder).map { _ in true }, .failure(.malformed))
     }
+    #endif
 
     func testUnreadablePayloadLeavesNothingBehind() {
         let broken = LocalAgentPayload(count: LocalAgentFileTransfer.threshold * 2, read: { _, _, _ in -1 })
@@ -203,6 +236,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
         XCTAssertEqual(files(), [])
     }
 
+    #if !os(Windows)
     func testSymlinkAndHardlinkAreRejected() throws {
         let secret = root.appendingPathComponent("secret")
         try Data("secret".utf8).write(to: secret)
@@ -238,6 +272,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
         XCTAssertEqual(files(), [fresh.name])
         XCTAssertLessThanOrEqual(LocalAgentFileTransfer.maxAge, 8 * 60)
     }
+    #endif
 
     func testOnlyAPeerThatSaidSoGetsFiles() {
         let modern = LocalAgentPeerIdentity(pid: 101, version: 1)

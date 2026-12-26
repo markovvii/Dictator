@@ -7,6 +7,9 @@ import Foundation
 import Postbox
 import SwiftSignalKit
 import XCTest
+#if os(Windows)
+import WinSDK
+#endif
 @testable import LocalAgent
 
 #if canImport(CryptoKit)
@@ -38,6 +41,9 @@ final class DictatorAssetsTests: LocalAgentTestCase {
 
     override func tearDownWithError() throws {
         try super.tearDownWithError()
+        #if os(Windows)
+        let mediaPath = mediaBox?.basePath
+        #endif
         if let mediaBox {
             let idle = expectation(description: "Both MediaBox databases finished their transactions")
             idle.expectedFulfillmentCount = 2
@@ -49,6 +55,23 @@ final class DictatorAssetsTests: LocalAgentTestCase {
             }
             self.mediaBox = nil
         }
+        #if os(Windows)
+        if let mediaPath {
+            // StorageBox releases its SQLite connection on its queue after the last transaction.
+            let closed = NSPredicate { _, _ in
+                ["storage", "cache-storage"].allSatisfy { name in
+                    let path = mediaPath + "/" + name + "/db/db_sqlite"
+                    guard let file = CreateFileW(Array(path.utf16) + [0], GENERIC_READ, 0, nil, DWORD(OPEN_EXISTING), 0, nil),
+                          file != INVALID_HANDLE_VALUE else { return false }
+                    return CloseHandle(file)
+                }
+            }
+            let released = XCTNSPredicateExpectation(predicate: closed, object: nil)
+            guard XCTWaiter.wait(for: [released], timeout: 5) == .completed else {
+                return XCTFail("MediaBox database files were not released for cleanup")
+            }
+        }
+        #endif
         try FileManager.default.removeItem(at: root)
     }
 
@@ -72,7 +95,12 @@ final class DictatorAssetsTests: LocalAgentTestCase {
         let fingerprint = try XCTUnwrap(DictatorAssets.fingerprint(entries))
         let archive = root.appendingPathComponent(DictatorAssets.archiveName(name: name, fingerprint: fingerprint))
         let process = Process()
+        #if os(Windows)
+        let systemRoot = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
+        process.executableURL = URL(fileURLWithPath: systemRoot).appendingPathComponent("System32/tar.exe")
+        #else
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        #endif
         process.arguments = ["-c", "-f", archive.path, "-C", source.path] + entries.map(\.path)
         try process.run()
         process.waitUntilExit()
@@ -220,6 +248,11 @@ final class DictatorAssetsTests: LocalAgentTestCase {
         try handle.truncate(atOffset: 384 << 20)
         try handle.close()
         func peak() -> Int {
+            #if os(Windows)
+            var used = PROCESS_MEMORY_COUNTERS()
+            XCTAssertTrue(K32GetProcessMemoryInfo(GetCurrentProcess(), &used, DWORD(MemoryLayout<PROCESS_MEMORY_COUNTERS>.size)))
+            return Int(used.PeakWorkingSetSize)
+            #else
             var usage = rusage()
             #if canImport(Darwin)
             getrusage(RUSAGE_SELF, &usage)
@@ -227,6 +260,7 @@ final class DictatorAssetsTests: LocalAgentTestCase {
             #else
             getrusage(0, &usage)
             return usage.ru_maxrss * 1024
+            #endif
             #endif
         }
         let before = peak()

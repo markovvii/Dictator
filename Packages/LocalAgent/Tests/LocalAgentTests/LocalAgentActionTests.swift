@@ -790,6 +790,7 @@ final class LocalAgentDispatcherTests: LocalAgentTestCase {
     }
 }
 
+#if !os(Windows)
 final class LocalAgentServiceTests: LocalAgentTestCase {
     func testServicePollsExecutesAndReportsOverSocket() throws {
         let path = NSTemporaryDirectory() + "las-\(getpid()).sock"
@@ -845,6 +846,7 @@ final class LocalAgentServiceTests: LocalAgentTestCase {
         XCTAssertTrue((posted["a2"]?["error"] as? String)?.contains("attachment") == true)
     }
 }
+#endif
 
 final class LocalAgentPolicyOverrideTests: LocalAgentTestCase {
     func testHarnessPolicyOverridesTheLocalFileButNotTheFixedRules() {

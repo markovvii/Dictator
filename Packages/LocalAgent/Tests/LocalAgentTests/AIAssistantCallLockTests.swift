@@ -181,7 +181,7 @@ final class AIAssistantCallAudioTests: LocalAgentTestCase {
         XCTAssertEqual(permissions(AIAssistantCallAudio.root), 0o700)
         XCTAssertEqual(permissions(call.deletingLastPathComponent()), 0o700)
         XCTAssertEqual(permissions(call), 0o700)
-        XCTAssertTrue(call.deletingLastPathComponent().lastPathComponent.hasPrefix("\(getpid())-"))
+        XCTAssertTrue(call.deletingLastPathComponent().lastPathComponent.hasPrefix("\(ProcessInfo.processInfo.processIdentifier)-"))
         AIAssistantCallAudio.release(call)
         XCTAssertFalse(FileManager.default.fileExists(atPath: call.path))
     }
@@ -200,7 +200,11 @@ final class AIAssistantCallAudioTests: LocalAgentTestCase {
         let manager = FileManager.default
         let root = AIAssistantCallAudio.root
         let dead = root.appendingPathComponent("99999999-dead")
+        #if os(Windows)
+        let alive = root.appendingPathComponent("4-system")
+        #else
         let alive = root.appendingPathComponent("1-launchd")
+        #endif
         let oldLegacy = base.appendingPathComponent("ai-assistant-call-old")
         let freshLegacy = base.appendingPathComponent("ai-assistant-live-fresh")
         for directory in [dead, alive, oldLegacy, freshLegacy] {

@@ -1,6 +1,7 @@
 import XCTest
 @testable import LocalAgent
 
+#if !os(Windows)
 func readMockHTTPRequest(from fd: Int32) -> String {
     var data = Data()
     var buffer = [UInt8](repeating: 0, count: 65536)
@@ -180,8 +181,10 @@ final class LocalAgentUploadDeliveryTests: LocalAgentTestCase {
         }
     }
 }
+#endif
 
 final class LocalAgentResultDeliveryTests: LocalAgentTestCase {
+    #if !os(Windows)
     func testLockInterruptsWaitingForTheAgentResponse() {
         assertWaitingRequestFails(with: .passcodeLocked) { $0.setLocked(true) }
     }
@@ -347,6 +350,7 @@ final class LocalAgentResultDeliveryTests: LocalAgentTestCase {
         XCTAssertEqual(LocalAgentClient.resultRetryPauses, [0.1, 0.3])
         XCTAssertEqual(LocalAgentClient.resultTimeout, 15)
     }
+    #endif
 
     func testOnlyTransportFailuresCountAsUndelivered() {
         XCTAssertTrue(LocalAgentClient.isTransportFailure(.unavailable))
@@ -355,6 +359,7 @@ final class LocalAgentResultDeliveryTests: LocalAgentTestCase {
         XCTAssertFalse(LocalAgentClient.isTransportFailure(.stopped))
     }
 
+    #if !os(Windows)
     func testARequestToAPeerThatStopsReadingGivesUpInsteadOfBlockingForever() {
         let server = ScriptedAgentServer("stalled")
         server.listenWithoutAccepting()
@@ -377,8 +382,10 @@ final class LocalAgentResultDeliveryTests: LocalAgentTestCase {
             XCTFail("the stalled request did not fail")
         }
     }
+    #endif
 }
 
+#if !os(Windows)
 final class LocalAgentReattachTests: LocalAgentTestCase {
     private func stream(deltas: @escaping (String) -> Void) -> LocalAgentTurnStream {
         return LocalAgentTurnStream(sink: nil, onTranscript: { _ in }, onProgress: { _ in }, onDelta: deltas)
@@ -426,6 +433,7 @@ final class LocalAgentReattachTests: LocalAgentTestCase {
         XCTAssertTrue(server.requests.first?.contains("\"after_text\":3") ?? false)
     }
 }
+#endif
 
 final class LocalAgentScopeCacheTests: LocalAgentTestCase {
     func testTheFolderScopeCacheDropsExpiredEntriesWhenANewOneIsStored() {
