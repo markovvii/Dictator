@@ -720,11 +720,19 @@ final class FakeEnvironment: LocalAgentEnvironment {
     var readProblem: LocalAgentActionError?
     var readProblems: [String: LocalAgentActionError] = [:]
     var readDelay: TimeInterval = 0
+    var slowReadGate: DispatchGroup?
+
+    private func delayRead(by delay: TimeInterval) {
+        guard delay > 0 else { return }
+        if let slowReadGate {
+            _ = slowReadGate.wait(timeout: .now() + delay)
+        } else {
+            Thread.sleep(forTimeInterval: delay)
+        }
+    }
 
     func recentMessages(in chat: LocalAgentChat, limit: Int, before: Int32?, topic: Int64?) -> Result<[LocalAgentMessage], LocalAgentActionError> {
-        if readDelay > 0 {
-            Thread.sleep(forTimeInterval: readDelay)
-        }
+        delayRead(by: readDelay)
         if let problem = readProblem ?? readProblems[chat.id] {
             return .failure(problem)
         }
@@ -734,10 +742,13 @@ final class FakeEnvironment: LocalAgentEnvironment {
     var cutChats: Set<String> = []
     var upgradedChats: Set<String> = []
 
+    private let pageLock = NSLock()
     var pagesRead = 0
 
     func page(in chat: LocalAgentChat, limit: Int, before: Int32?, topic: Int64?) -> Result<LocalAgentHistoryPage, LocalAgentActionError> {
+        pageLock.lock()
         pagesRead += 1
+        pageLock.unlock()
         return recentMessages(in: chat, limit: limit, before: before, topic: topic).map { LocalAgentHistoryPage(messages: $0, olderNotLoaded: cutChats.contains(chat.id), olderElsewhere: upgradedChats.contains(chat.id) && $0.count < limit) }
     }
 
@@ -818,9 +829,7 @@ final class FakeEnvironment: LocalAgentEnvironment {
         let delay = aroundDelay
         let missing = aroundMissing.contains(chat.id)
         aroundLock.unlock()
-        if delay > 0 {
-            Thread.sleep(forTimeInterval: delay)
-        }
+        delayRead(by: delay)
         let all = messages(in: chat, limit: 100)
         guard !missing, let index = all.firstIndex(where: { $0.id == id }) else {
             return nil

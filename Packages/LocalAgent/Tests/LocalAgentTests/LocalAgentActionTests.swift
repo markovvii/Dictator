@@ -491,6 +491,14 @@ final class LocalAgentDispatcherTests: LocalAgentTestCase {
         XCTAssertEqual(result["older_not_loaded"] as? String, TelegramAgentEnvironment.olderNotLoadedChats, "said once, not in every chat")
     }
 
+    // A timeout returns before the reads finish. Release them before the next test uses the same queue.
+    private func holdSlowReads() {
+        let gate = DispatchGroup()
+        gate.enter()
+        environment.slowReadGate = gate
+        addTeardownBlock { gate.leave() }
+    }
+
     func testUnreadChatsAreReadSeveralAtOnceAndASlowReadNeverHoldsTheAnswerForLong() throws {
         environment.chats = (1 ... 8).map { LocalAgentChat(id: String(100 + $0), title: "Chat \($0)", kind: .user, username: nil, unread: 3) }
         environment.readDelay = 0.3
@@ -502,6 +510,7 @@ final class LocalAgentDispatcherTests: LocalAgentTestCase {
         for chat in chats {
             XCTAssertEqual((chat["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? Int }, [39, 40])
         }
+        holdSlowReads()
         environment.readDelay = 3
         dispatcher.unreadReadTime = 0.5
         began = Date()
@@ -613,6 +622,7 @@ final class LocalAgentDispatcherTests: LocalAgentTestCase {
         let together = Date().timeIntervalSince(began)
         XCTAssertEqual(contextIds(result, "before"), [[4], [4], [4], [4]])
         XCTAssertLessThan(together, 1.2, "four reads of 0.4 s each run beside each other, not one after another")
+        holdSlowReads()
         environment.aroundDelay = 3
         dispatcher.searchContextTime = 0.3
         let late = Date()
